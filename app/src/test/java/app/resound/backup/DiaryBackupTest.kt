@@ -36,12 +36,17 @@ class DiaryBackupTest {
         val remote = BackupWebDavDispatcher().apply { failDiaryUploads = true }
         val requests = remote.requests
         val dates = mutableListOf<LocalDate>()
+        var duringUpload: (DiaryRepository) -> Unit = {}
         val diary = object : DiaryRepository {
             override val cloudSync = MutableStateFlow(false)
-            override fun setCloudSync(enabled: Boolean) { cloudSync.value = enabled }
+            override fun setCloudSync(enabled: Boolean) {
+                cloudSync.value = enabled
+                if (!enabled) context.getSharedPreferences("diary-sync", 0).edit().remove("pendingFrom").apply()
+            }
             override suspend fun markdown(from: LocalDate, to: LocalDate, includeLines: Boolean): String {
                 assertEquals(from, to); assertFalse(includeLines)
                 dates += from
+                duringUpload(this)
                 return "# 日记 $from"
             }
             override suspend fun exportFile(from: LocalDate, to: LocalDate, includeLines: Boolean): Uri = error("不应导出缓存")
@@ -119,6 +124,19 @@ class DiaryBackupTest {
             // 关掉同步期间的日期，重新打开后不补传。
             diagnostic.edit().putString("pendingFrom", today.minusDays(4).toString()).commit()
             diary.setCloudSync(false)
+            assertFalse(repository.runBackup(true))
+            assertNull(diagnostic.getString("pendingFrom", null))
+            // 上传途中关掉开关：不再传后面的日期，也不写回起点。
+            diary.setCloudSync(true)
+            diagnostic.edit().putString("pendingFrom", today.minusDays(4).toString()).commit()
+            duringUpload = { it.setCloudSync(false) }
+            dates.clear()
+            assertFalse(repository.runBackup(true))
+            assertEquals(listOf(today.minusDays(4)), dates)
+            assertNull(diagnostic.getString("pendingFrom", null))
+            // 途中关掉又马上打开：同样不写回起点。
+            diary.setCloudSync(true)
+            duringUpload = { it.setCloudSync(false); it.setCloudSync(true); duringUpload = {} }
             assertFalse(repository.runBackup(true))
             assertNull(diagnostic.getString("pendingFrom", null))
             assertTrue(BackupArchive.allowed("shared_prefs/diary.xml"))

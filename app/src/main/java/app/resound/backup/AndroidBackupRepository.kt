@@ -310,8 +310,11 @@ class AndroidBackupRepository internal constructor(
         // 连续几晚没传成（含备份本身没成功）时，从没传完的那天补起，最多补 30 天。
         val from = status.getString("pendingFrom", null)?.let(java.time.LocalDate::parse)
             .let { maxOf(minOf(it ?: today, today.minusDays(1)), today.minusDays(30)) }
-        status.edit().putString("pendingFrom", from.toString()).commit()
-        for (date in generateSequence(from) { it.plusDays(1) }.takeWhile { it <= today }) {
+        // 与 setCloudSync 互斥：关掉开关会清掉起点，本轮不能再写回。
+        synchronized(repository) {
+            if (repository.cloudSync.value) status.edit().putString("pendingFrom", from.toString()).commit()
+        }
+        for (date in generateSequence(from) { it.plusDays(1) }.takeWhile { it <= today && repository.cloudSync.value }) {
             try {
                 client.uploadDiary(date, repository.markdown(date, date, false))
             } catch (e: CancellationException) { throw e }
@@ -331,7 +334,10 @@ class AndroidBackupRepository internal constructor(
             android.util.Log.w("DiarySync", "日记上传失败，下次定时备份时重试")
         } else {
             // 当天还会继续记录，下一晚仍要重传，所以只推进到今天。
-            status.edit().putString("pendingFrom", today.toString()).apply()
+            // 起点不在了说明上传途中关过开关（即使又打开了）。
+            synchronized(repository) {
+                if (status.contains("pendingFrom")) status.edit().putString("pendingFrom", today.toString()).apply()
+            }
         }
     }
 
